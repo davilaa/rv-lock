@@ -92,6 +92,10 @@ DP_KEEPALIVE_INTERVAL = 75.0              # s: a harmless DP WRITE (the dp69 che
                                           # not the adapter, is the "~5 min self-hangup".  Seen in the
                                           # firmware of a sibling BK3431Q-based lock (2 min there, ~5 min on this lock).
 BATTERY_SYNC_INTERVAL = 86400.0           # s: dp69 check + battery query (queryDps 0x55) at most once a day
+BATTERY_FULL_CONFIRM = 3600.0             # s: a jump up to 100 % counts only if a second 100 arrives at least this
+                                          # much later; a lone 100 is the lock's placeholder before its real reading
+BATTERY_FULL_FLOOR = 97                   # %: from below this, a 100 % reading needs that confirmation
+BATTERY_REREAD_AFTER = 600.0              # s: after a held-back 100, read the battery again on a link this much later
 STALE_LINK_GRACE = 8.0                    # s after parking before the first look at the proxy's slots (lets our own
                                           # disconnect finish there, so a normal teardown is not reported as stale)
 STALE_LINK_RECHECK = 300.0                # s: while idle-parked, how often to drop a proxy slot the

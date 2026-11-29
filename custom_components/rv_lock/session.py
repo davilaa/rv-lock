@@ -82,6 +82,9 @@ from .const import (
     PROXY_SETTLE_CACHED,
     HANDSHAKE_STEP_TIMEOUT,
     BATTERY_SYNC_INTERVAL,
+    BATTERY_FULL_CONFIRM,
+    BATTERY_FULL_FLOOR,
+    BATTERY_REREAD_AFTER,
     STALE_LINK_RECHECK,
     STALE_LINK_GRACE,
     NOTIFY_CHAR,
@@ -344,6 +347,7 @@ class LockSession:
         self.locked: bool | None = None
         self.battery: int | None = None
         self._last_battery_sync = -1e9   # monotonic; dp69 check + battery query at most once per BATTERY_SYNC_INTERVAL
+        self._battery_full_seen: float | None = None  # monotonic time of a held-back jump to 100 %
         self.last_error: str | None = None
         self.rssi: int | None = None
         self.connect_count = 0
@@ -790,8 +794,12 @@ class LockSession:
                                     P.SEC_SESSION, timeout=8)
                 if not self.connected:
                     return
-                await self._send(P.CMD_QUERY_DPS, b"\x55", P.SEC_SESSION)
-                self._last_battery_sync = time.monotonic()
+                prev_sync, self._last_battery_sync = self._last_battery_sync, time.monotonic()
+                try:  # stamped before sending, so a held-back reply can queue an earlier re-read
+                    await self._send(P.CMD_QUERY_DPS, b"\x55", P.SEC_SESSION)
+                except Exception:
+                    self._last_battery_sync = prev_sync
+                    raise
                 _LOGGER.info("RV lock: battery read before idle park (battery %s%%)", self.battery)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("RV lock: battery read before idle park failed: %r", err)
@@ -1259,8 +1267,12 @@ class LockSession:
                                 P.SEC_SESSION, timeout=6)
             if self.connect_count != session:
                 return
-            await self._send(P.CMD_QUERY_DPS, b"\x55", P.SEC_SESSION)
-            self._last_battery_sync = time.monotonic()
+            prev_sync, self._last_battery_sync = self._last_battery_sync, time.monotonic()
+            try:  # stamped before sending, so a held-back reply can queue an earlier re-read
+                await self._send(P.CMD_QUERY_DPS, b"\x55", P.SEC_SESSION)
+            except Exception:
+                self._last_battery_sync = prev_sync
+                raise
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("RV lock: sync: %r", err)
 
@@ -1436,9 +1448,32 @@ class LockSession:
                 self._state_event.set()
                 changed = changed or not self._internal_unlock
             elif dp == DP_BATTERY:
-                self.battery, changed = ival, True
+                changed = self._take_battery(ival) or changed
         if changed:
             self._notify()
+
+    def _take_battery(self, pct: int) -> bool:
+        """Apply a dp8 battery reading; return True if the gauge changed.
+
+        The lock can report 100 % for a moment before its real reading, and the
+        real one does not always follow (seen with a gauge at 90 %).  So a jump up
+        to 100 from below BATTERY_FULL_FLOOR is held back: the gauge keeps its
+        value, a fresh read is queued, and 100 is accepted only when a second 100
+        arrives at least BATTERY_FULL_CONFIRM later (new batteries).
+        """
+        now = time.monotonic()
+        if pct >= 100 and self.battery is not None and self.battery < BATTERY_FULL_FLOOR:
+            if self._battery_full_seen is None:
+                self._battery_full_seen = now
+            if now - self._battery_full_seen < BATTERY_FULL_CONFIRM:
+                self._last_battery_sync = min(self._last_battery_sync,
+                                              now - BATTERY_SYNC_INTERVAL + BATTERY_REREAD_AFTER)
+                _LOGGER.info("RV lock: battery reported %s%% (gauge %s%%): held back until confirmed",
+                             pct, self.battery)
+                return False
+        self._battery_full_seen = None
+        self.battery = pct
+        return True
 
     def _unlock_event(self, dp: int, ident: int, offline: bool) -> None:
         now = time.monotonic()
