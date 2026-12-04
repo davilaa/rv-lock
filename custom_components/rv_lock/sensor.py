@@ -133,7 +133,9 @@ class LastCommand(RvLockEntity, SensorEntity):
 
 class LastReconnect(RvLockEntity, SensorEntity, RestoreEntity):
     """How long the last reconnect took: from losing a session to the next one coming
-    up (includes any failed attempts and back-off). Graphs in entity history."""
+    up (includes any failed attempts and back-off). After an idle park (on-demand mode)
+    the clock starts when a command asks for the link again, so the idle time is not
+    counted. Graphs in entity history."""
 
     _attr_name = "Last reconnect time"
     _attr_icon = "mdi:timer-sync-outline"

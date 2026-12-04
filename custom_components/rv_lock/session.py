@@ -355,6 +355,10 @@ class LockSession:
         self.last_connect_s: float | None = None    # BLE link-setup time of the last reconnect
         self.last_reconnect_s: float | None = None   # wall time from losing a session to the next one coming up
         self._last_drop_mono: float | None = None    # monotonic time the current outage began (None once consumed)
+        self._park_clock = False                     # idle-parked: the reconnect clock starts at the wake, not at the park
+        self._heard: dict[str, tuple[float, int | None, bool]] = {}  # scanner source -> (monotonic time, rssi, connectable) of its last advert
+        self._unsub_heard: CALLBACK_TYPE | None = None
+        self._last_fail_log = -1e9                   # monotonic; throttles the info line for failed connect attempts
         self._detached: set = set()                  # links we dropped ourselves (pre-emptive); their late callback is ignored
         self.last_handshake_s: float | None = None   # device_info+pair time of the last reconnect
         self.jammed = False
@@ -382,14 +386,24 @@ class LockSession:
         # HA dispatches advertisement callbacks only when the content changes and
         # the lock's advertisement is static, so poll its last-seen info too.
         self._unsub_poll = async_track_time_interval(self.hass, self._poll, timedelta(seconds=3))
+        # Home Assistant keeps one "owner" scanner per device and drops what the other
+        # scanners hear until the owner has been silent for a while (minutes, up to 15), so
+        # the last-seen info above can be far behind what the proxy itself hears.  Where
+        # Home Assistant offers it, also take every advert from every scanner.
+        register = getattr(bluetooth, "async_register_advertisement_callback", None)
+        if register is not None:
+            try:
+                self._unsub_heard = register(self.hass, self._on_any_advert, self.address)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("RV lock: per-scanner advert tracking is not available (%r)", err)
         self._task = self.hass.async_create_background_task(self._run(), f"rv_lock_{self.address}")
 
     async def async_stop(self) -> None:
         self.want_connected = False
-        for unsub in (self._unsub_adv, self._unsub_poll):
+        for unsub in (self._unsub_adv, self._unsub_poll, self._unsub_heard):
             if unsub:
                 unsub()
-        self._unsub_adv = self._unsub_poll = None
+        self._unsub_adv = self._unsub_poll = self._unsub_heard = None
         if self._task:
             task, self._task = self._task, None
             task.cancel()
@@ -403,6 +417,40 @@ class LockSession:
         return self.connected or (time.monotonic() - self.last_heard_mono) < REACHABLE_WINDOW
 
     @callback
+    def _on_any_advert(self, info: bluetooth.BluetoothServiceInfoBleak) -> None:
+        """One advert of the lock as one scanner heard it (every scanner, every advert)."""
+        self._heard[info.source] = (info.time, info.rssi, bool(info.connectable))
+        if info.connectable and info.time > self.last_heard_mono:
+            self.last_heard_mono = info.time
+
+    def _scanner_name(self, source: str) -> str:
+        scanner = bluetooth.async_scanner_by_source(self.hass, source)
+        return getattr(scanner, "name", None) or f"{source} (gone)"
+
+    def _heard_summary(self) -> str:
+        """Who heard the lock last, newest first: 'bt-proxy (..) 3 s ago at -84 dBm; hci0 (..) 40 s ago at -78 dBm'.
+
+        Used in log lines only, so it never raises: an error here must not turn a good
+        connect into a failed one."""
+        try:
+            now = time.monotonic()
+            parts = [
+                f"{self._scanner_name(source)} {now - when:.0f} s ago at {rssi} dBm"
+                + ("" if connectable else ", listen-only")
+                for source, (when, rssi, connectable) in sorted(self._heard.items(), key=lambda kv: -kv[1][0])
+            ]
+            if parts:
+                return "; ".join(parts)
+            # No per-scanner record yet (just started, or this Home Assistant has no
+            # per-advert callback): fall back to the one record Home Assistant keeps.
+            info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
+            if info is None:
+                return "no scanner has heard it"
+            return f"{self._scanner_name(info.source)} {now - info.time:.0f} s ago at {info.rssi} dBm"
+        except Exception as err:  # noqa: BLE001
+            return f"not available ({err!r})"
+
+    @callback
     def _poll(self, _now) -> None:
         self._shared_adapter_watchdog()
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
@@ -413,6 +461,9 @@ class LockSession:
         reach = self.reachable
         if reach != self._last_reachable:
             self._last_reachable = reach
+            _LOGGER.info("RV lock: %s; last heard: %s",
+                         "reachable again" if reach else f"not heard by a connectable scanner for {REACHABLE_WINDOW:.0f} s",
+                         self._heard_summary())
             self._notify()
         if info is None or time.monotonic() - info.time > 15:
             return  # not heard recently (out of range, or held by the phone app)
@@ -581,6 +632,13 @@ class LockSession:
                         await self._clear_proxy_link()
                     continue
                 if not self.connected:
+                    if self._park_clock:
+                        # First connect round after an idle park: time the reconnect from
+                        # here, so "Last reconnect time" is what the command waited for
+                        # (connect + login + any failed rounds), not how long the lock sat idle.
+                        self._park_clock = False
+                        if self._last_drop_mono is None:
+                            self._last_drop_mono = time.monotonic()
                     self._last_attempt = time.monotonic()
                     self._round_attempted = False
                     self._settle_credit = 0.0
@@ -666,6 +724,10 @@ class LockSession:
                             self._idle_parked = True
                             self._park_fresh = True
                             await self._disconnect()
+                            # Parking is not an outage: the reconnect clock starts when
+                            # something asks for the link again (the connect branch above).
+                            self._last_drop_mono = None
+                            self._park_clock = True
                             self._notify()
                             break
                         # Pre-empt the lock's ~5-min self-hangup (0x13).  On hci0 the firmware
@@ -1001,12 +1063,16 @@ class LockSession:
                 _LOGGER.info("RV lock: connected via %s (rssi %s) in %.2f s%s", self._chosen.get("source"),
                              self._chosen.get("rssi"), self.last_connect_s,
                              " (cached path)" if self._chosen.get("cached") else "")
+                _LOGGER.info("RV lock: last heard: %s", self._heard_summary())
                 return client
             except asyncio.CancelledError:
                 raise
             except Exception as err:  # noqa: BLE001
                 self.last_error = f"connect attempt {attempt + 1} via {self._chosen.get('source', '?')}: {err!r}"
                 _LOGGER.debug("RV lock: %s", self.last_error)
+                if time.monotonic() - self._last_fail_log >= 60:
+                    self._last_fail_log = time.monotonic()
+                    _LOGGER.info("RV lock: %s; last heard: %s", self.last_error, self._heard_summary())
                 if self._chosen.get("cached"):
                     self._cached_ok = False   # the next attempt takes the proven uncached path
                 if not self._chosen:
