@@ -79,6 +79,7 @@ from .const import (
     PIN_SETTLE,
     PROXY_SETTLE,
     UNLOCK_MOTOR_WAIT,
+    PROXY_FAIL_DEMOTE,
     PROXY_CACHED_CONNECT,
     PROXY_SETTLE_CACHED,
     HANDSHAKE_STEP_TIMEOUT,
@@ -171,7 +172,8 @@ def _cached_connect_factory(factory):
 def _lock_client(allow_local: Callable[[], bool], chosen: dict,
                  want_proxy: Callable[[], bool] = lambda: False,
                  cache: dict | None = None,
-                 use_cached: Callable[[], bool] = lambda: False) -> type[BleakClient]:
+                 use_cached: Callable[[], bool] = lambda: False,
+                 skip: Callable[[str], bool] = lambda _src: False) -> type[BleakClient]:
     """BleakClient subclass that picks the scanner itself.
 
     With want_proxy() true, a connectable remote scanner (ESPHome proxy) that has heard
@@ -211,8 +213,10 @@ def _lock_client(allow_local: Callable[[], bool], chosen: dict,
                 key=lambda d: -(d.advertisement.rssi or -127),  # strongest signal first
             )
             # 1) proxy (remote scanner) first on the early attempts
+            # A proxy whose last connect failed (skip()) goes after the others, so one broken
+            # proxy cannot hold every attempt of a round.
             if want_proxy():
-                for dev in devices:
+                for dev in sorted(devices, key=lambda d: bool(skip(d.scanner.source))):
                     if getattr(dev.scanner, "adapter_idx", None) is None:  # remote = proxy
                         if backend := self._async_get_backend_for_ble_device(manager, dev.scanner, dev.ble_device):
                             chosen["source"] = dev.scanner.source
@@ -313,6 +317,7 @@ class LockSession:
         self._next_round_at = 0.0     # backoff between failed connect rounds
         # Local adapter (hci0, shared with other BLE devices) safeguards
         self._chosen: dict = {}
+        self._proxy_failed: dict[str, float] = {}  # proxy source -> monotonic time until which it goes last
         self._local_next = 0.0           # earliest next lock attempt through hci0
         self._local_blocked_until = 0.0  # circuit breaker
         self._local_fail_streak = 0
@@ -958,7 +963,8 @@ class LockSession:
         # wedge backoff keep reconnects gentle; never hammer this lock.
         self._last_round_wedged = False
         cls = _lock_client(self._local_allowed, self._chosen, want_proxy=lambda: True, cache=self._local_cache,
-                           use_cached=lambda: PROXY_CACHED_CONNECT and self._cached_ok)
+                           use_cached=lambda: PROXY_CACHED_CONNECT and self._cached_ok,
+                           skip=lambda src: self._proxy_failed.get(src, 0.0) > time.monotonic())
         for handshake_try in range(2):
             if self._blocked():
                 return
@@ -1090,6 +1096,7 @@ class LockSession:
                 if self._chosen.get("local"):
                     self._local_fail_streak = 0
                     self._last_local_use = time.monotonic()
+                self._proxy_failed.pop(self._chosen.get("source"), None)
                 _LOGGER.info("RV lock: connected via %s (rssi %s) in %.2f s%s", self._chosen.get("source"),
                              self._chosen.get("rssi"), self.last_connect_s,
                              " (cached path)" if self._chosen.get("cached") else "")
@@ -1113,6 +1120,8 @@ class LockSession:
                     self._last_connect_started = prev_connect_started
                     return None
                 self._round_attempted = True
+                if self._chosen.get("local") is False and self._chosen.get("source"):
+                    self._proxy_failed[self._chosen["source"]] = time.monotonic() + PROXY_FAIL_DEMOTE
                 if self._chosen.get("local"):
                     self._last_local_use = time.monotonic()
                     if _is_slot_error(err):

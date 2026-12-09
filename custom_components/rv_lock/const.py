@@ -28,6 +28,7 @@ DP_UNLOCK_BLE_COUNT = 19  # int, running count of BLE unlocks
 DP_LOCK = 46            # bool, 1 = lock.  Drives the motor UNCONDITIONALLY: a write runs the
                         # motor whatever the lock's own DP 47 state is (verified 2026-11-23 -- a
                         # bare lock re-threw the bolt after a hand-turn), so no pre-unlock is needed.
+PROXY_FAIL_DEMOTE = 300.0  # s: after a failed connect through a proxy, try the other proxies first for this long
 UNLOCK_MOTOR_WAIT = 3.0  # s: longest a lock right after our unlock waits for that unlock's motor-done report
 DP_MOTOR_STATE = 47     # bool, 0 = locked, 1 = unlocked.  The lock's self-reported state; PUSHED
                         # when the motor FINISHES (not while it runs).  It tracks the motor/bolt
