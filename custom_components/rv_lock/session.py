@@ -78,6 +78,7 @@ from .const import (
     PREEMPT_STRONG_RSSI,
     PIN_SETTLE,
     PROXY_SETTLE,
+    UNLOCK_MOTOR_WAIT,
     PROXY_CACHED_CONNECT,
     PROXY_SETTLE_CACHED,
     HANDSHAKE_STEP_TIMEOUT,
@@ -293,6 +294,8 @@ class LockSession:
         self._cred_lock = asyncio.Lock()
         self._state_event = asyncio.Event()
         self._dp47_gen = 0
+        self._unlock_ack_mono = 0.0   # when our last unlock was acked; its motor finishes ~0.25 s later
+        self._unlock_gen = -1         # _dp47_gen at that ack (unchanged = motor-done report not in yet)
         self._dp_queues: dict[int, asyncio.Queue] = {}   # credential DP replies
         self.last_unlock: dict | None = None             # {"method", "id", "time"}
         self.unlock_listeners: list[Callable[[dict], None]] = []
@@ -560,6 +563,7 @@ class LockSession:
         unlocked); the second is a best-effort re-assert so a dropped ack on the
         first can't quietly leave the door open.
         """
+        await self._wait_unlock_motor()
         start = time.monotonic()
         self.locking = True
         self._notify()
@@ -592,6 +596,32 @@ class LockSession:
         start = time.monotonic()
         await self._command_locked(DP_BLE_UNLOCK, P.DP_TYPE_RAW, self._unlock_value, "unlock",
                                    locked=False, start=start)
+        self._unlock_ack_mono = time.monotonic()
+        self._unlock_gen = self._dp47_gen
+
+    async def _wait_unlock_motor(self) -> None:
+        """Hold a lock that follows our unlock until the unlock's motor has finished.
+
+        The lock drops a motor command that arrives while its motor is still running: an unlock
+        is acked about 0.25 s before its motor-done report (DP 47), and a lock sent in that gap
+        (e.g. an "unlock then lock" script on a fast link) is lost, leaving the door unlocked.
+        Waits for that DP 47 report, at most UNLOCK_MOTOR_WAIT s after the unlock's ack.
+        """
+        gen0 = self._unlock_gen
+        if self._dp47_gen != gen0:
+            return
+        left = UNLOCK_MOTOR_WAIT - (time.monotonic() - self._unlock_ack_mono)
+        if left <= 0:
+            return
+        t0 = time.monotonic()
+        try:
+            async with asyncio.timeout(left):
+                while self._dp47_gen == gen0:
+                    self._state_event.clear()
+                    await self._state_event.wait()
+        except (TimeoutError, asyncio.TimeoutError):
+            pass
+        _LOGGER.info("RV lock: lock waited %.2f s for the unlock's motor to finish", time.monotonic() - t0)
 
     # --------------------------------------------------------- connect loop
     @callback
