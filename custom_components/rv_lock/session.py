@@ -361,6 +361,7 @@ class LockSession:
         self.connect_count = 0
         self.last_command_s: float | None = None
         self.last_connect_s: float | None = None    # BLE link-setup time of the last reconnect
+        self.last_via: str | None = None             # scanner that carried the last connect (its name)
         self.last_reconnect_s: float | None = None   # wall time from losing a session to the next one coming up
         self._last_drop_mono: float | None = None    # monotonic time the current outage began (None once consumed)
         self._park_clock = False                     # idle-parked: the reconnect clock starts at the wake, not at the park
@@ -1097,6 +1098,10 @@ class LockSession:
                     self._local_fail_streak = 0
                     self._last_local_use = time.monotonic()
                 self._proxy_failed.pop(self._chosen.get("source"), None)
+                try:
+                    self.last_via = self._scanner_name(self._chosen.get("source"))
+                except Exception:  # noqa: BLE001
+                    self.last_via = self._chosen.get("source")
                 _LOGGER.info("RV lock: connected via %s (rssi %s) in %.2f s%s", self._chosen.get("source"),
                              self._chosen.get("rssi"), self.last_connect_s,
                              " (cached path)" if self._chosen.get("cached") else "")

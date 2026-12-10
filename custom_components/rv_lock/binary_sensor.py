@@ -22,7 +22,8 @@ class Connected(RvLockEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         return {"last_error": self.session.last_error, "sessions": self.session.connect_count,
-                "connect_s": self.session.last_connect_s, "handshake_s": self.session.last_handshake_s}
+                "connect_s": self.session.last_connect_s, "handshake_s": self.session.last_handshake_s,
+                "via": self.session.last_via}
 
 
 class Reachable(RvLockEntity, BinarySensorEntity):
