@@ -56,7 +56,10 @@ in [`esphome/`](esphome/):
 | First command after the link was dropped | about 1.8 s typical; 1.5 to 3.5 s in most runs, up to about 5 s when the lock's next advertisement is slow to be heard |
 
 The lock's battery gauge fell about 3 % per day while a link was held all day, against about
-0.2 % per day with no link. That is why on-demand mode is the default.
+0.2 % per day with no link. That is why on-demand mode is the default. That figure was measured
+with one message to the lock every 25 s; from 1.1.12 a held link sends one small write every
+150 s (the least that stops the lock's own five-minute hang-up) and nothing else. The drain in
+that mode has not been measured yet.
 
 Through the Home Assistant host adapter a first command after the link was dropped takes
 noticeably longer. A stock ESPHome proxy, without the component, was not dependable with this lock

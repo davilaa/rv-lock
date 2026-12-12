@@ -10,9 +10,9 @@ What the app does, and this does too:
 
 Where it differs from the app: a lost held link is re-made when the lock is heard again
 (5 s dedupe), but a failed connect round waits ROUND_RETRY first and repeated login
-wedges wait WEDGE_BACKOFF_MAX; a held link is kept warm with a queryDps every
-KEEPALIVE_INTERVAL and a harmless DP write every DP_KEEPALIVE_INTERVAL (the lock's
-firmware hangs up a link that sees no DP write); on the host adapter the supervision
+wedges wait WEDGE_BACKOFF_MAX; a held link is kept up with a harmless DP write every
+DP_KEEPALIVE_INTERVAL (the lock's firmware hangs up a link that sees no DP write) and
+nothing else (HELD_LINK_QUERY off: fewer frames, less lock battery); on the host adapter the supervision
 timeout is raised (CONN_PIN_TIMEOUT) while the interval stays the lock's own.
 
 Paths to the lock: a connectable ESPHome Bluetooth proxy that hears it is preferred
@@ -70,6 +70,7 @@ from .const import (
     DP_UNLOCK_BLE_COUNT,
     IDLE_RECHECK,
     KEEPALIVE_INTERVAL,
+    HELD_LINK_QUERY,
     IDLE_DISCONNECT,
     REACHABLE_WINDOW,
     DP_KEEPALIVE_INTERVAL,
@@ -724,9 +725,8 @@ class LockSession:
                         continue
                 if self.connected:
                     # Held link: keep it open indefinitely so commands stay fast.
-                    # A light read every KEEPALIVE_INTERVAL exercises the link and
-                    # surfaces a silent drop at once (otherwise the next command
-                    # would be the one to discover it and pay the reconnect cost).
+                    # The loop wakes every KEEPALIVE_INTERVAL; it sends a frame only when
+                    # the DP-write keepalive is due (or every time with HELD_LINK_QUERY).
                     while self.connected and self.want_connected and time.monotonic() >= self.released_until:
                         # (4) Keep the keepalive cadence, but never sleep PAST the pre-empt deadline:
                         # a plain 25 s cadence fired the pre-empt anywhere in 270-295 s.  Sleep only
@@ -830,7 +830,7 @@ class LockSession:
                             try:
                                 if time.monotonic() - self._last_dp_write >= DP_KEEPALIVE_INTERVAL:
                                     await self._dp_keepalive()
-                                else:
+                                elif HELD_LINK_QUERY:
                                     await self._send(P.CMD_QUERY_DPS, b"", P.SEC_SESSION)
                             except Exception as err:  # noqa: BLE001
                                 _LOGGER.debug("RV lock: keepalive write failed: %r", err)

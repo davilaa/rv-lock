@@ -46,7 +46,12 @@ CONNECT_MIN_GAP = 1.0                     # between any two connect attempts, li
                                           # now the app's pacing)
 ADVERT_RECONNECT_DEDUPE = 5.0             # reconnect on advertisement, 5 s windows
 IDLE_RECHECK = 30.0                       # if no advertisement arrives
-KEEPALIVE_INTERVAL = 25.0                 # read while idle to keep the held link warm
+KEEPALIVE_INTERVAL = 25.0                 # s: how often the held-link loop wakes (idle check, DP-write keepalive due?)
+HELD_LINK_QUERY = False                   # True = also send an empty queryDps on every wake that has no DP write due
+                                          # (the pre-1.1.12 behaviour: one frame every 25 s).  Off to save the lock's
+                                          # battery: in the firmware of a sibling lock every handled frame keeps the
+                                          # lock application awake for seconds, and the query does not restart the
+                                          # lock's hang-up timer anyway.  A lost link is reported by the adapter.
 IDLE_DISCONNECT = 120.0                    # s: drop the held link after this long with no user command,
                                           # so the lock's radio sleeps (battery).  A lock/unlock/credential
                                           # command wakes a fresh connect on demand (about 2 s through a
@@ -85,7 +90,7 @@ PREEMPT_READVERT_WAIT = 10.0              # s: after the pre-emptive disconnect,
                                           # back-off -> ~100 s recovery instead of ~9 s)
 PREEMPT_STRONG_RSSI = -84                 # dBm: a fresh advert at/above this is strong enough to connect on
                                           # at once; weaker -> wait for a 2nd fresh advert (steady advertising)
-DP_KEEPALIVE_INTERVAL = 75.0              # s: a harmless DP WRITE (the dp69 check the Smart Life panel sends on
+DP_KEEPALIVE_INTERVAL = 150.0             # s: a harmless DP WRITE (the dp69 check the Smart Life panel sends on
                                           # connect) this often while the link is held.  Tuya's lock firmware
                                           # (tuya_ble_lock_sdk, lock_timer.c "conn_to_monitor") runs an inactivity
                                           # timer from bonding that UNCONDITIONALLY disconnects the link when it
@@ -93,6 +98,8 @@ DP_KEEPALIVE_INTERVAL = 75.0              # s: a harmless DP WRITE (the dp69 che
                                           # restarts it -- a queryDps (the 25 s keepalive) does not.  That timer,
                                           # not the adapter, is the "~5 min self-hangup".  Seen in the
                                           # firmware of a sibling BK3431Q-based lock (2 min there, ~5 min on this lock).
+                                          # 150 s (sent at 150-175 s with the 25 s loop) leaves room for one failed
+                                          # write before the ~5 min timer; it was 75 s before 1.1.12.
 BATTERY_SYNC_INTERVAL = 86400.0           # s: dp69 check + battery query (queryDps 0x55) at most once a day
 BATTERY_FULL_CONFIRM = 3600.0             # s: a jump up to 100 % counts only if a second 100 arrives at least this
                                           # much later; a lone 100 is the lock's placeholder before its real reading
